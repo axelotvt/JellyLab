@@ -10,7 +10,7 @@
 :root[data-theme=dark]{color-scheme:dark;--bg:#1b0f2b;--card:#2a1a40;--ink:#f3eaff;--line:#483265;--hot:#ff6aa6}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px Fredoka,system-ui,sans-serif}
 main{display:flex;flex-wrap:wrap;gap:16px;padding:16px;align-items:flex-start}
-#stage{flex:3 1 340px;position:relative;min-width:0}
+#stage{margin:0 auto;flex:3 1 340px;position:relative;min-width:0}
 canvas{display:block;width:100%;border-radius:14px;touch-action:none}
 #top{position:absolute;inset:0;cursor:crosshair}
 aside{flex:1 1 240px;background:var(--card);border-radius:22px;padding:16px}
@@ -74,6 +74,7 @@ for(const [k,v] of [[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_WRAP_S,gl.CLAM
 const field=document.createElement('canvas'), f=field.getContext('2d',{willReadFrequently:true});
 function load(source,w,h){
   const s=800/Math.max(w,h);W=Math.round(w*s);H=Math.round(h*s);
+  for(const u of ['vh','dvh'])$('stage').style.maxWidth=`calc((100${u} - 32px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) * ${W/H})`;
   img=document.createElement('canvas');img.width=glc.width=top2.width=W;img.height=glc.height=top2.height=H;
   img.getContext('2d').drawImage(source,0,0,W,H);
   field.width=W>>1;field.height=H>>1;gl.viewport(0,0,W,H);
