@@ -24,7 +24,7 @@ button[aria-pressed=true]{background:var(--hot);border-color:var(--hot);color:va
 :focus-visible,.file:focus-within{outline:3px solid var(--hot)}
 p{min-height:2.6em;margin:8px 0}
 </style></head><body>
-<main> 
+<main>
 <div id="stage"><canvas id="gl"></canvas><canvas id="top"></canvas></div>
 <aside>
 <h1>Jelly Lab</h1>
@@ -36,7 +36,7 @@ p{min-height:2.6em;margin:8px 0}
 <label>Bounciness <input id="bounce" type="range" min="0" max="1" step=".01" value=".7"></label>
 <label>Gravity <input id="grav" type="range" min="0" max="1" step=".01" value=".3"></label>
 <label>Inflation <input id="puff" type="range" min="0" max="1" step=".01" value=".4"></label>
-<label>Inflation shape <select id="shape"><option value="0">Circular</option><option value="1">Beveled</option><option value="2">Balloon</option></select></label>
+<label>Inflation shape <select id="shape"><option value="0">Circular</option><option value="1">Beveled</option><option value="2" selected>Balloon</option></select></label>
 <label>Liquid color <input id="color" type="color" value="#ff2f7d"></label>
 <label>Liquid thickness <input id="thick" type="range" min="0" max="1" step=".01" value=".25"></label>
 <label>Liquid size <input id="size" type="range" min="0.6" max="2" step=".1" value="1"></label>
