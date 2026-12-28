@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Jelly Lab</title>
+<meta name="claude:search" content="A jelly physics playground. Upload a picture, circle a section, then pull, inflate and fill it with colored liquid.">
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#eaf6f1;--card:#fff;--ink:#24123b;--line:#c5ddd3;--hot:#c81e66;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#1b0f2b;--card:#2a1a40;--ink:#f3eaff;--line:#483265;--hot:#ff6aa6}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#1b0f2b;--card:#2a1a40;--ink:#f3eaff;--line:#483265;--hot:#ff6aa6}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px Fredoka,system-ui,sans-serif}
+main{display:flex;flex-wrap:wrap;gap:16px;padding:16px;align-items:flex-start}
+#stage{flex:3 1 340px;position:relative;min-width:0}
+canvas{display:block;width:100%;border-radius:14px;touch-action:none}
+#top{position:absolute;inset:0;cursor:crosshair}
+aside{flex:1 1 240px;background:var(--card);border-radius:22px;padding:16px}
+h1{margin:0 0 12px;color:var(--hot);font-size:30px}
+label{display:block;margin:10px 0 2px}
+input[type=range],select{width:100%;accent-color:var(--hot)}
+button,select,.file{font:inherit;color:var(--ink);background:var(--card);border:2px solid var(--line);border-radius:99px;padding:7px 12px;cursor:pointer}
+button[aria-pressed=true]{background:var(--hot);border-color:var(--hot);color:var(--card)}
+.row{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.file input{position:absolute;opacity:0;width:1px}
+:focus-visible,.file:focus-within{outline:3px solid var(--hot)}
+p{min-height:2.6em;margin:8px 0}
+</style></head><body>
+<main>
+<div id="stage"><canvas id="gl"></canvas><canvas id="top"></canvas></div>
+<aside>
+<h1>Jelly Lab</h1>
+<label class="file">Upload picture<input id="file" type="file" accept="image/*"></label>
+<div class="row">
+<button data-tool="select">Select</button><button data-tool="jiggle">Jiggle</button><button data-tool="pour">Pour</button></div>
+<p id="hint" role="status"></p>
+<label>Stiffness <input id="stiff" type="range" min="0" max="1" step=".01" value=".35"></label>
+<label>Bounciness <input id="bounce" type="range" min="0" max="1" step=".01" value=".7"></label>
+<label>Gravity <input id="grav" type="range" min="0" max="1" step=".01" value=".3"></label>
+<label>Inflation <input id="puff" type="range" min="0" max="1" step=".01" value=".4"></label>
+<label>Inflation shape <select id="shape"><option value="0">Circular</option><option value="1">Beveled</option><option value="2">Balloon</option></select></label>
+<label>Liquid color <input id="color" type="color" value="#ff2f7d"></label>
+<label>Liquid thickness <input id="thick" type="range" min="0" max="1" step=".01" value=".25"></label>
+<label>Liquid size <input id="size" type="range" min="0.6" max="2" step=".1" value="1"></label>
+<div class="row"><button id="empty">Empty liquid</button><button id="undo">Remove last jelly</button><button id="clear">Remove all jellies</button></div>
+</aside>
+</main>
+<script>
+const $=id=>document.getElementById(id), glc=$('gl'), top2=$('top'), ctx=top2.getContext('2d');
+const gl=glc.getContext('webgl'), R=14, S=72, TAU=Math.PI*2;
+let W,H,img,tool,path=[],zones=[],zone=null,off={x:0,y:0},drag=null,drops=[];
+
+const vs=`attribute vec2 p,uv,d;uniform vec2 size,off;varying vec2 v,q;void main(){v=uv;q=d;vec2 c=(p+off)/size*2.-1.;gl_Position=vec4(c.x,-c.y,0,1);}`;
+const fs=`precision mediump float;uniform sampler2D tex;uniform float puff,bev;varying vec2 v,q;
+void main(){vec3 c=texture2D(tex,v).rgb;float t=length(q);
+if(t>0.001&&t<=1.){float s=bev>.5&&bev<1.5?smoothstep(.68,.76,t)*1.4:t/sqrt(1.02-t*t*.94)*.6;
+vec3 n=normalize(vec3(q/t*s*puff,1.)),L=normalize(vec3(-.5,-.6,.65));
+float k=smoothstep(1.,.95,t);
+c*=1.+(dot(n,L)-L.z)*.7*k;c+=pow(max(dot(n,normalize(L+vec3(0,0,1))),0.),40.)*.5*puff*k;}
+gl_FragColor=vec4(c,1);}`;
+const prog=gl.createProgram();
+for(const [type,src] of [[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]){const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);gl.attachShader(prog,s);}
+gl.linkProgram(prog);gl.useProgram(prog);
+const U=n=>gl.getUniformLocation(prog,n);
+const buf=gl.createBuffer(), ibuf=gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,ibuf);
+['p','uv','d'].forEach((n,i)=>{const a=gl.getAttribLocation(prog,n);gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,2,gl.FLOAT,false,24,i*8);});
+const idx=[0,1,2,2,1,3];
+for(let i=0;i<R;i++)for(let j=0;j<S;j++){const a=4+i*S+j,b=4+i*S+(j+1)%S;idx.push(a,b,a+S,a+S,b,b+S);}
+const IN=idx.length,K=6,ring=(k,j)=>4+(k?(R+k)*S:R*S)+j%S;
+for(let k=0;k<K;k++)for(let j=0;j<S;j++){const a=ring(k,j),b=ring(k,j+1),c=ring(k+1,j),d=ring(k+1,j+1);idx.push(a,b,c,c,b,d);}
+gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array(idx),gl.STATIC_DRAW);
+gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+for(const [k,v] of [[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]])gl.texParameteri(gl.TEXTURE_2D,k,v);
+
+const field=document.createElement('canvas'), f=field.getContext('2d',{willReadFrequently:true});
+function load(source,w,h){
+  const s=800/Math.max(w,h);W=Math.round(w*s);H=Math.round(h*s);
+  img=document.createElement('canvas');img.width=glc.width=top2.width=W;img.height=glc.height=top2.height=H;
+  img.getContext('2d').drawImage(source,0,0,W,H);
+  field.width=W>>1;field.height=H>>1;gl.viewport(0,0,W,H);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,img);
+  zones=[];drops=[];path=[];off={x:0,y:0};setTool('select');
+}
+function setTool(t){
+  tool=t;
+  document.querySelectorAll('[data-tool]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.tool===t));
+  $('hint').textContent={jiggle:'Drag a jelly to pull it, or drag anywhere else to move the picture.',
+   select:'Draw a loop around a part of the picture to make it jelly.',
+   pour:'Press and hold above a jelly. The liquid spills over it and pools on the ground.'}[t];
+}
+document.querySelectorAll('[data-tool]').forEach(b=>b.onclick=()=>setTool(b.dataset.tool));
+
+function apply(){
+  if(path.length<3){$('hint').textContent='Draw a loop on the picture first.';return;}
+  let cx=0,cy=0;path.forEach(p=>{cx+=p.x/path.length;cy+=p.y/path.length;});
+  const rad=[];
+  const sx=cx,sy=cy;cx-=off.x;cy-=off.y;
+  for(let j=0;j<S;j++){
+    const a=j/S*TAU,dx=Math.cos(a),dy=Math.sin(a);let best=0;
+    path.forEach((p,i)=>{const n=path[(i+1)%path.length],ex=n.x-p.x,ey=n.y-p.y,den=dx*ey-dy*ex;
+      if(!den)return;const t=((p.x-sx)*ey-(p.y-sy)*ex)/den,u=((p.x-sx)*dy-(p.y-sy)*dx)/den;
+      if(u>=0&&u<=1&&t>best)best=t;});
+    rad.push(Math.max(best,8));
+  }
+  const nodes=[];
+  for(let i=0;i<=R;i++)for(let j=0;j<S;j++){const t=i/R,c=Math.cos(j/S*TAU),s=Math.sin(j/S*TAU);
+    nodes.push({t,c,s,x:cx+c*rad[j]*t,y:cy+s*rad[j]*t,dx:0,dy:0,vx:(Math.random()-.5)*.2,vy:i<R&&$('shape').value!=='2'?6*(1-t):0});}
+  zones.push({cx,cy,rad,nodes,th:0,om:0,fill:0});path=[];setTool('select');
+}
+$('shape').onchange=()=>zones.forEach(z=>{z.th=z.om=z.fill=0;});$('empty').onclick=()=>drops=[];
+$('undo').onclick=()=>{zones.pop();drag=null;};$('clear').onclick=()=>{zones=[];drag=null;setTool('select');};
+$('file').onchange=e=>{const file=e.target.files[0];if(!file)return;const im=new Image(),url=URL.createObjectURL(file);
+  im.onload=()=>{load(im,im.width,im.height);URL.revokeObjectURL(url);};
+  im.onerror=()=>$('hint').textContent='That file could not be read. Try a JPG or PNG.';im.src=url;};
+
+const pos=e=>{const r=top2.getBoundingClientRect();return{x:(e.clientX-r.left)*W/r.width,y:(e.clientY-r.top)*H/r.height};};
+function radiusAt(a){const q=zone.hit||zone.rad,k=((a/TAU*S)%S+S)%S,j=k|0,m=k-j;return q[j%S]*(1-m)+q[(j+1)%S]*m;}
+function place(n,puff,shape){
+  const size=Math.min(...zone.rad);let x=n.x-zone.cx,y=n.y-zone.cy;
+  const s=1+puff*(shape===1?.2*Math.min(1,(1-n.t)/.25):.4*(1-n.t*n.t));x*=s;y*=s;
+  if(shape===2){const d=(n.s*n.t+1)/2,a=zone.th*d;
+    x*=1+puff*(.45*d-.12)*zone.fill;y+=(puff*.3+ +$('grav').value*.2)*size*d*d*zone.fill;
+    const py=y+size,px=x;x=px*Math.cos(a)-py*Math.sin(a);y=px*Math.sin(a)+py*Math.cos(a)-size;}
+  return[zone.cx+x+n.dx,zone.cy+y+n.dy];
+}
+function outline(){
+  const puff=+$('puff').value,pts=zone.nodes.slice(R*S).map(n=>{const [x,y]=place(n,puff,2);return{x:x-zone.cx,y:y-zone.cy};});
+  return zone.rad.map((old,j)=>{const dx=Math.cos(j/S*TAU),dy=Math.sin(j/S*TAU);let best=0;
+    pts.forEach((p,i)=>{const q=pts[(i+1)%S],ex=q.x-p.x,ey=q.y-p.y,den=dx*ey-dy*ex;if(!den)return;
+      const t=(p.x*ey-p.y*ex)/den,u=(p.x*dy-p.y*dx)/den;if(u>=0&&u<=1&&t>best)best=t;});
+    return best||old;});
+}
+function inside(p){const x=p.x-off.x-zone.cx,y=p.y-off.y-zone.cy;return Math.hypot(x,y)<radiusAt(Math.atan2(y,x));}
+const find=p=>[...zones].reverse().find(z=>(zone=z,inside(p)));
+top2.onpointerdown=e=>{
+  top2.setPointerCapture(e.pointerId);const p=pos(e);
+  if(tool==='pour'){drag={mode:'pour',...p};return;}
+  if(tool==='jiggle'){const z=find(p);
+    drag=z?{mode:'pull',zone:z,sx:p.x,sy:p.y,...p}:{mode:'move',...p};return;}
+  path=[p];drag={mode:'draw'};
+};
+top2.onpointermove=e=>{
+  if(!drag)return;const p=pos(e);
+  if(drag.mode==='draw')path.push(p);
+  if(drag.mode==='move'){const mx=p.x-drag.x,my=p.y-drag.y;off.x+=mx;off.y+=my;
+    zones.forEach(z=>z.om+=mx*.0004);
+    zones.forEach(z=>z.nodes.forEach(n=>{const w=1-n.t*n.t;n.dx-=mx*w*.7;n.dy-=my*w*.7;}));}
+  Object.assign(drag,p);
+};
+top2.onpointerup=()=>{
+  if(drag&&drag.mode==='draw'){const xs=path.map(p=>p.x),ys=path.map(p=>p.y);
+    if(Math.max(...xs)-Math.min(...xs)>24&&Math.max(...ys)-Math.min(...ys)>24)apply();
+    path=[];}
+  drag=null;
+};
+top2.onpointercancel=()=>{path=[];drag=null;};
+
+function jelly(){
+  const st=+$('stiff').value,b=+$('bounce').value,g=+$('grav').value,N=zone.nodes,size=Math.min(...zone.rad);
+  const k=.008+st*.07,c=.1+st*.25,damp=.75+b*.235;
+  zone.fill+=(1-zone.fill)*.03;
+  zone.om=(zone.om-(.4+g*.6)/(size*1.2)*Math.sin(zone.th))*(.97+b*.022);
+  if(drag&&drag.mode==='pull'&&drag.zone===zone){zone.th+=(-Math.atan((drag.x-drag.sx)/(size*2))-zone.th)*.06;zone.om*=.8;}
+  zone.th=Math.max(-.4,Math.min(.4,zone.th+zone.om));
+  zone.hit=+$('shape').value===2?outline():null;
+  for(let n=S;n<R*S;n++){const p=N[n],j=n%S,row=n-j;
+    const a=N[row+(j+1)%S],d=N[row+(j+S-1)%S],u=N[n-S],v=N[n+S];
+    p.vx=(p.vx-k*p.dx+c*((a.dx+d.dx+u.dx+v.dx)/4-p.dx))*damp;
+    p.vy=(p.vy-k*p.dy+c*((a.dy+d.dy+u.dy+v.dy)/4-p.dy)+g*.5*(1-p.t*p.t))*damp;}
+  for(let n=S;n<R*S;n++){const p=N[n];p.dx+=p.vx;p.dy+=p.vy;
+    if(drag&&drag.mode==='pull'&&drag.zone===zone){
+      const d=Math.hypot(p.x+off.x-drag.sx,p.y+off.y-drag.sy)/(size*.9);
+      if(d<1){const w=(1-d*d)**2*(1-p.t**4)*.5,lim=size*.8;
+        let mx=drag.x-drag.sx,my=drag.y-drag.sy,l=Math.hypot(mx,my);if(l>lim){mx*=lim/l;my*=lim/l;}
+        p.dx+=(mx-p.dx)*w;p.dy+=(my-p.dy)*w;}}}
+  let x=0,y=0;for(let j=0;j<S;j++){x+=N[S+j].dx/S;y+=N[S+j].dy/S;}
+  for(let j=0;j<S;j++){N[j].dx=x;N[j].dy=y;}
+}
+
+const sprites={};
+function sprite(col){
+  if(!sprites[col]){const c=document.createElement('canvas');c.width=c.height=18;const x=c.getContext('2d'),g=x.createRadialGradient(9,9,0,9,9,9);
+    g.addColorStop(0,col+'c0');g.addColorStop(1,col+'00');x.fillStyle=g;x.fillRect(0,0,18,18);sprites[col]=c;}
+  return sprites[col];
+}
+function liquid(){
+  if(drag&&drag.mode==='pour'){
+    const sz=+$('size').value;
+    for(let i=0;i<3;i++)drops.push({x:drag.x+(Math.random()-.5)*14*sz,y:drag.y+(Math.random()-.5)*10*sz,vx:0,vy:2,col:$('color').value,s:sz,front:Math.random()<.6});
+    if(drops.length>900)drops.splice(0,drops.length-900);}
+  const visc=+$('thick').value,g=.08+$('grav').value*.5,grid=new Map();
+  for(const p of drops){p.vy+=g;p.n=[];const gx=p.x/36|0,gy=p.y/36|0;
+    for(let i=-1;i<2;i++)for(let j=-1;j<2;j++)for(const q of grid.get((gx+i)*999+gy+j)||[]){
+      const r=Math.hypot(q.x-p.x,q.y-p.y);if(r<9*(p.s+q.s)&&r>0)p.n.push(q);}
+    const key=gx*999+gy;grid.has(key)?grid.get(key).push(p):grid.set(key,[p]);}
+  for(const p of drops)for(const q of p.n){const m=visc*.12,ax=(q.vx-p.vx)*m,ay=(q.vy-p.vy)*m;p.vx+=ax;p.vy+=ay;q.vx-=ax;q.vy-=ay;}
+  for(const p of drops){const k=1-visc*visc*.08;p.vx*=k;p.vy*=k;p.px=p.x;p.py=p.y;p.x+=p.vx;p.y+=p.vy;}
+  for(const p of drops){let d=0,dn=0;
+    const list=p.n.map(q=>{const dx=q.x-p.x,dy=q.y-p.y,r=Math.hypot(dx,dy)||.1,h=9*(p.s+q.s),w=Math.max(0,1-r/h);d+=w*w;dn+=w*w*w;return[q,dx/r,dy/r,w,h/18];});
+    const P=.3*(d-3),Pn=.6*dn;
+    for(const [q,x,y,w,k] of list){const m=(P*w+Pn*w*w)*k/2;q.x+=x*m;q.y+=y*m;p.x-=x*m;p.y-=y*m;}}
+  for(const p of drops){
+    for(zone of zones){
+      const x=p.x-off.x-zone.cx,y=p.y-off.y-zone.cy,r=Math.hypot(x,y)||.1,a=Math.atan2(y,x),max=radiusAt(a)+4;
+      if(r<max&&p.front){
+        const slow=.07+visc*.12;p.x-=(p.x-p.px)*slow;p.y-=(p.y-p.py)*slow;p.x+=x/max*g*.7;
+      }else if(r<max){p.x+=x/r*(max-r);p.y+=y/r*(max-r);
+        const n=zone.nodes[(R-4)*S+((Math.round(a/TAU*S)%S)+S)%S],hit=Math.min(6,Math.hypot(p.vx,p.vy))*.015;
+        n.vx-=x/r*hit;n.vy-=y/r*hit;
+        const f=visc*.15;p.x-=(p.x-p.px)*f;p.y-=(p.y-p.py)*f;}}
+    p.x=Math.max(6,Math.min(W-6,p.x));
+    if(p.y>H-6){p.y=H-6;p.x-=(p.x-p.px)*(.02+visc*.3);}
+    p.vx=Math.max(-9,Math.min(9,p.x-p.px));p.vy=Math.max(-9,Math.min(9,p.y-p.py));}
+}
+
+function drawLiquid(){
+  if(!drops.length)return;
+  f.clearRect(0,0,field.width,field.height);
+  for(const p of drops)f.drawImage(sprite(p.col),p.x/2-9*p.s,p.y/2-9*p.s,18*p.s,18*p.s);
+  const im=f.getImageData(0,0,field.width,field.height),d=im.data;
+  for(let i=0;i<d.length;i+=4){const a=d[i+3];if(a&&a<150){d[i]+=45;d[i+1]+=45;d[i+2]+=45;}
+    d[i+3]=a>95?215:a>75?(a-75)*10:0;}
+  f.putImageData(im,0,0);ctx.drawImage(field,0,0,W,H);
+}
+
+function draw(){
+  const puff=+$('puff').value,bev=+$('shape').value;
+  const v=[0,0,0,0,0,0, W,0,1,0,0,0, 0,H,0,1,0,0, W,H,1,1,0,0];
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(v),gl.DYNAMIC_DRAW);
+  gl.uniform2f(U('size'),W,H);gl.uniform2f(U('off'),off.x,off.y);
+  gl.uniform1f(U('puff'),puff);gl.uniform1f(U('bev'),bev);
+  gl.drawElements(gl.TRIANGLES,6,gl.UNSIGNED_SHORT,0);
+  ctx.clearRect(0,0,W,H);
+  const meshes=zones.map(z=>{zone=z;const m=v.slice(0,24),edge=[],M=Math.min(...z.rad)*1.2;
+    z.nodes.forEach((n,i)=>{const [px,py]=place(n,puff,bev);m.push(px,py,n.x/W,n.y/H,n.c*n.t,n.s*n.t);
+      if(i>=R*S)edge.push([px-n.x,py-n.y]);});
+    for(let k=1;k<=K;k++)for(let j=0;j<S;j++){const f=k/K,w=1-f*f*(3-2*f),n=z.nodes[R*S+j];
+      const x=Math.max(0,Math.min(W,n.x+n.c*M*f)),y=Math.max(0,Math.min(H,n.y+n.s*M*f));
+      m.push(x+edge[j][0]*w,y+edge[j][1]*w,x/W,y/H,n.c*2,n.s*2);}
+    return new Float32Array(m);});
+  const paint=(count,start)=>meshes.forEach(m=>{gl.bufferData(gl.ARRAY_BUFFER,m,gl.DYNAMIC_DRAW);gl.drawElements(gl.TRIANGLES,count,gl.UNSIGNED_SHORT,start*2);});
+  paint(idx.length-IN,IN);paint(IN-6,6);
+  drawLiquid();
+  if(path.length){ctx.beginPath();path.forEach(p=>ctx.lineTo(p.x,p.y));ctx.closePath();
+    ctx.lineWidth=5;ctx.strokeStyle='#24123b';ctx.stroke();ctx.setLineDash([10,8]);ctx.lineWidth=3;ctx.strokeStyle='#fff';ctx.stroke();ctx.setLineDash([]);}
+}
+
+function sample(){
+  const c=document.createElement('canvas');c.width=800;c.height=600;const x=c.getContext('2d');
+  for(let i=0;i<12;i++)for(let j=0;j<9;j++){x.fillStyle=(i+j)%2?'#7bd8c4':'#a6e8d8';x.fillRect(i*70,j*70,70,70);}
+  const dot=(a,b,r,col)=>{x.fillStyle=col;x.beginPath();x.arc(a,b,r,0,TAU);x.fill();};
+  dot(400,300,190,'#ffb23e');dot(335,260,24,'#24123b');dot(465,260,24,'#24123b');dot(300,330,30,'#ff6f8d');dot(500,330,30,'#ff6f8d');
+  x.strokeStyle='#24123b';x.lineWidth=14;x.lineCap='round';x.beginPath();x.arc(400,315,65,.3,2.84);x.stroke();
+  return c;
+}
+let last=0,acc=0;
+function loop(t){
+  acc+=Math.min(50,t-last);last=t;
+  while(acc>=16){for(zone of zones)jelly();liquid();acc-=16;}
+  draw();requestAnimationFrame(loop);
+}
+load(sample(),800,600);
+for(let i=0;i<60;i++)path.push({x:400+190*Math.cos(i/60*TAU),y:300+190*Math.sin(i/60*TAU)});
+apply();requestAnimationFrame(loop);
+</script>
+</body></html>
